@@ -12,11 +12,7 @@ function tracePixels(data,w,h,threshold,invert,minArea,color=null){
   const mask=new Uint8Array(w*h),hist=new Float64Array(256);
   if(color){
     for(let i=0;i<mask.length;i++){
-      const j=4*i;if(data[j+3]<128)continue;
-      const h=pixelHue(data[j],data[j+1],data[j+2]);
-      const diff=h===null?Infinity:Math.abs(h-color.hue);
-      const match=h!==null&&Math.min(diff,360-diff)<=color.tolerance;
-      mask[i]=Number(color.backing?!match:match);
+      mask[i]=Number(includeHuePixel(hueDistance(data,4*i,color.hue),color.tolerance,color.backing));
     }
   }else{
   let count=0,sum=0;
@@ -115,6 +111,7 @@ function updateTraceFit(){
   traceMessage=traceResult.length+' contours · '+rawTrace.nodes+' pixel-edge nodes → '+segments+' spans ('+curves+' Béziers) · '+rawTrace.method;
 }
 function renderTrace(g){
+  renderHuePixels(g);
   const active=mode()==='Trace scan';$('tracePanel').hidden=!active;if(!active)return;
   if(traceUnitFactor!==factor()){
     if(Number.isFinite($('traceTolerance').valueAsNumber))$('traceTolerance').value=Number(($('traceTolerance').valueAsNumber*traceUnitFactor/factor()).toPrecision(14));
@@ -134,7 +131,11 @@ function renderTrace(g){
   }
 }
 $('previewTrace').onclick=previewTrace;
-$('tracePanel').oninput=e=>{if(e.target.id==='traceTolerance')updateTraceFit();else if(e.target.id!=='replaceTrace')clearTrace();draw()};
+$('tracePanel').oninput=e=>{
+  if(e.target.id==='hueSlider')$('hueTolerance').value=e.target.value;
+  if(e.target.id==='hueTolerance'&&e.target.validity.valid)$('hueSlider').value=e.target.value;
+  if(e.target.id==='showHuePixels'){draw();return}
+  if(e.target.id==='traceTolerance')updateTraceFit();else if(e.target.id!=='replaceTrace')clearTrace();draw()};
 
 $('sampleHue').onclick=()=>{
   clearTrace();
@@ -162,3 +163,66 @@ svg.addEventListener('pointerdown',async e=>{
   }catch(error){if(serial!==traceSerial)return;traceMessage=error.message}
   draw();
 },true);
+
+function hueDistance(data,j,hue){
+  if(data[j+3]<128)return -1;
+  const h=pixelHue(data[j],data[j+1],data[j+2]);
+  if(h===null)return Infinity;
+  const diff=Math.abs(h-hue);
+  return Math.min(diff,360-diff);
+}
+function includeHuePixel(distance,tolerance,backing){
+  return distance>=0 && (backing?distance>tolerance:distance<=tolerance);
+}
+let overlayCache=null,overlayFrame=0;
+async function prepareHueOverlay(cache){
+  try{
+    const img=new Image();img.src=cache.url;await img.decode();
+    if(cache!==overlayCache)return;
+    const canvas=document.createElement('canvas');canvas.width=img.naturalWidth;canvas.height=img.naturalHeight;
+    canvas.style.cssText='display:block;width:100%;height:100%;image-rendering:pixelated';
+    const ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height;
+    ctx.drawImage(img,0,0);const pixels=ctx.getImageData(0,0,w,h);
+    const distances=new Float64Array(w*h);
+    for(let i=0;i<distances.length;i++){
+      const j=4*i;distances[i]=hueDistance(pixels.data,j,cache.hue);
+      pixels.data[j]=255;pixels.data[j+1]=45;pixels.data[j+2]=160;
+    }
+    Object.assign(cache,{canvas,ctx,pixels,distances});
+  }catch(error){cache.error='Pixel preview unavailable · '+error.message}
+  if(cache===overlayCache)draw();
+}
+function renderHuePixels(group){
+  const im=doc.image,by=$('traceBy').value,tolerance=$('hueTolerance').valueAsNumber;
+  const legend=$('maskLegend');
+  if(mode()!=='Trace scan'||by==='brightness'||!$('showHuePixels').checked||!im||
+      pickedHue?.url!==im.url||waitingForHue||!(tolerance>=0&&tolerance<=180)){
+    overlayCache=null;legend.textContent='';return;
+  }
+  if(!overlayCache||overlayCache.url!==im.url||overlayCache.hue!==pickedHue.hue){
+    overlayCache={url:im.url,hue:pickedHue.hue};
+    prepareHueOverlay(overlayCache);
+  }
+  const cache=overlayCache;
+  if(!cache.canvas){legend.textContent=cache.error||'Preparing pixel preview…';return}
+  const backing=by==='backing';
+  if(cache.tolerance!==tolerance||cache.backing!==backing){
+    legend.textContent='Updating pixel preview…';
+    if(!overlayFrame)overlayFrame=requestAnimationFrame(()=>{
+      overlayFrame=0;
+      if(cache!==overlayCache){draw();return}
+      const tol=$('hueTolerance').valueAsNumber,bg=$('traceBy').value==='backing';
+      let count=0;
+      for(let i=0;i<cache.distances.length;i++){
+        const keep=includeHuePixel(cache.distances[i],tol,bg);
+        cache.pixels.data[4*i+3]=keep?135:0;if(keep)count++;
+      }
+      cache.ctx.putImageData(cache.pixels,0,0);
+      Object.assign(cache,{tolerance:tol,backing:bg,count});draw();
+    });
+    return;
+  }
+  legend.textContent='Pink = included · '+cache.count.toLocaleString()+' pixels before minimum-area filtering.';
+  const box=node('foreignObject',{width:im.w,height:im.h,transform:'translate('+im.x+' '+im.y+') rotate('+im.angle+') scale('+im.scale+' '+(-im.scale)+')','pointer-events':'none'},group);
+  box.append(cache.canvas);
+}
