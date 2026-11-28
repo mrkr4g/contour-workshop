@@ -28,3 +28,8 @@ Select a contour in Object mode, then choose a tool. The inspector can switch be
 
 Run node verify-advanced.cjs for additional geometry checks.
 
+## Release versions
+
+The page header and browser tab identify the build as Contour Workshop followed by its version. Published builds use matching annotated Git tags of the form `vMAJOR.MINOR.PATCH`. Use a minor increment for new features and a patch increment for fixes. During initial development the major version is zero. Append `-dev` to distinguish a working build from a tagged release.
+
+To release, update the version in the heading and title in index.html, run both verification scripts, commit the tested files, and push the commit and matching annotated tag together.
